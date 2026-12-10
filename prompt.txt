@@ -25,14 +25,31 @@ Please follow these rules for this chat:
 9) If web evidence conflicts with local evidence, call out the conflict clearly.
 
 ---
-Read @changes.diff to gain context regarding the code changes that we've made to create a zelle uat db. Then read apply.diff to understand the code changes that were made to improve the performance of SQL queries in these DBs. we need to apply same fix in our zelle DB as well. Please make the changes accordingly to our zelle uat db. 
+Create Terraform resources inside `tf/uat-use1/zelle_pipeline` to provision an AWS DMS pipeline for migrating an existing Oracle database to the existing Aurora PostgreSQL cluster (`mmh-zelle-uat-global-db`).
 
----
+### 1. Codebase Alignment (Mandatory First Step)
+Before writing any code, inspect `tf/uat-use1/zelle_pipeline` and neighboring Terraform directories in this repository to match existing conventions:
+- File naming and organization (e.g., `dms.tf`, `variables.tf`, `outputs.tf`, `terraform.tfvars`, `data.tf`)
+- Provider versions, backend configuration, and `locals` usage
+- Naming conventions, prefixes, and standard resource tags
+- How existing Aurora/RDS clusters, VPCs, subnets, security groups, and Secrets Manager secrets are referenced (via `data` sources, remote state, or variables)
+- How IAM roles (specifically `dms-vpc-role` and `dms-cloudwatch-logs-role`) are handled—check if they already exist in the account/repo before creating them
 
-Read @changes.diff to gain context regarding the code changes that we've made to create a zelle uat db. Now we need to update the respective security groups associated to the DB to add new ips in the inbound rule. 
-We have to ensure that below IPs are added to the inbound rule of our DBs SG: 
-<YOUR-IP-HERE>
-<YOUR-IP-HERE>
-<YOUR-IP-HERE>
+### 2. Required AWS DMS Resources
+Create the following resources in `tf/uat-use1/zelle_pipeline` adhering strictly to the repo's patterns:
+1. **IAM Roles (only if not already managed in the repo/account):** `dms-vpc-role` (`AmazonDMSVPCManagementRole`) and `dms-cloudwatch-logs-role` (`AmazonDMSCloudWatchLogsRole`).
+2. **DMS Replication Subnet Group:** Using the environment's private subnets (spanning at least 2 AZs).
+3. **Security Group (or rules):** Allowing outbound connectivity from the DMS replication instance to the Oracle source (port `1521`) and Aurora PostgreSQL target (port `5432`), plus corresponding ingress on the Aurora security group if managed here.
+4. **DMS Replication Instance:** Sized appropriately for UAT (e.g., `dms.r6i.large` or matching repo standards), non-public (`publicly_accessible = false`), attached to the subnet group and security group.
+5. **Oracle Source Endpoint (`aws_dms_endpoint`):** Configured for `oracle`, referencing credentials securely (via Secrets Manager or sensitive variables matching repo standards).
+6. **Aurora PostgreSQL Target Endpoint (`aws_dms_endpoint`):** Configured for `aurora-postgresql`, dynamically looking up or referencing the existing writer endpoint for `mmh-zelle-uat-global-db`.
+7. **DMS Replication Task (`aws_dms_replication_task`):**
+   - `migration_type = "full-load-and-cdc"` and `start_replication_task = false`
+   - `table_mappings`: Include the target Oracle schema(s) and add transformation rules (`convert-lowercase`) for schema, table, and column names to match PostgreSQL casing.
+   - `replication_task_settings`: Set `TargetTablePrepMode = "DO_NOTHING"` (assuming schema is pre-created via AWS SCT), enable Limited LOB mode (`LimitedSizeLobMode = true`), enable row-level validation (`EnableValidation = true`), and enable CloudWatch logging (`EnableLogging = true`—do not hardcode `CloudWatchLogGroup` or `CloudWatchLogStream` attributes to avoid state drift).
+
+### 3. Constraints & Verification
+- Do not modify or recreate the existing `mmh-zelle-uat-global-db` Aurora cluster.
+- Run `terraform fmt -check` and `terraform validate` inside `tf/uat-use1/zelle_pipeline` after writing the files to verify syntax and consistency.
 
 
