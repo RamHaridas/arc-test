@@ -26,10 +26,8 @@ Please follow these rules for this chat:
 
 ---
 
-I have raised these changes for review and received few review comments from github copilot. 
-Can you please review these comments and address them please? 
-
-PR URL: <paste PR URL HERE>
-
-Read @.env for auth token and username
-
+curl -L \
+  -H "Accept: application/vnd.github+json" \
+  -H "Authorization: Bearer YOUR_GITHUB_TOKEN" \
+  "https://api.github.com/repos/OWNER/REPO/pulls/PR_NUMBER/comments?per_page=100" \
+  -o review_comments.json
