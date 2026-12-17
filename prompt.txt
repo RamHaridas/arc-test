@@ -26,8 +26,6 @@ Please follow these rules for this chat:
 
 ---
 
-curl -L \
-  -H "Accept: application/vnd.github+json" \
-  -H "Authorization: Bearer YOUR_GITHUB_TOKEN" \
-  "https://api.github.com/repos/OWNER/REPO/pulls/PR_NUMBER/comments?per_page=100" \
-  -o review_comments.json
+Now, I have created the certificates for the ALB that we've created. 
+We need to use this certificate ARN <paste-your-arn-here>. 
+We have to create listener as well. Please analyze and let me know if we're good to go or you need some additional information.
