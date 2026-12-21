@@ -26,6 +26,11 @@ Please follow these rules for this chat:
 
 ---
 
-Now, I have created the certificates for the ALB that we've created. 
-We need to use this certificate ARN <paste-your-arn-here>. 
-We have to create listener as well. Please analyze and let me know if we're good to go or you need some additional information.
+Read @changes.diff to gain context regarding the code changes that has went in. 
+
+We need to adapt these changes and incorporate them to this workspace. While doing so we have to follow below points:
+- Keep the original logic of code from the diff as is.
+- Adhere to the existing coding style and patterns as per this workspace
+- Do not infer or assume values/solutions. if you feel any gap then get that clarified first with me
+- Highlights blockers if any.
+- All the code must go inside tf/uat/zelle folder
