@@ -26,29 +26,54 @@ Please follow these rules for this chat:
 
 ---
 
-Create Terraform resources inside `tf/uat-use1/zelle_pipeline` to provision an AWS DMS pipeline for migrating an existing Oracle database to the existing Aurora PostgreSQL cluster (`mmh-zelle-uat-global-db`).
+Implement two separate Terraform roots:
+- **Permanent DB (alongside existing scripts):** `tf/uat/zelle`
+- **One-time, segregated DMS (independent state):** `tf/uat/zelle_dms`
 
-### 1. Codebase Alignment (Mandatory First Step)
-Before writing any code, inspect `tf/uat-use1/zelle_pipeline` and neighboring Terraform directories in this repository to match existing conventions:
-- File naming and organization (e.g., `dms.tf`, `variables.tf`, `outputs.tf`, `terraform.tfvars`, `data.tf`)
-- Provider versions, backend configuration, and `locals` usage
-- Naming conventions, prefixes, and standard resource tags
-- How existing Aurora/RDS clusters, VPCs, subnets, security groups, and Secrets Manager secrets are referenced (via `data` sources, remote state, or variables)
-- How IAM roles (specifically `dms-vpc-role` and `dms-cloudwatch-logs-role`) are handled—check if they already exist in the account/repo before creating them
+Goal: `tf/uat/zelle_dms` must be fully removable from the repo later (without destroying resources or affecting `tf/uat/zelle`).
 
-### 2. Required AWS DMS Resources
-Create the following resources in `tf/uat-use1/zelle_pipeline` adhering strictly to the repo's patterns:
-1. **IAM Roles (only if not already managed in the repo/account):** `dms-vpc-role` (`AmazonDMSVPCManagementRole`) and `dms-cloudwatch-logs-role` (`AmazonDMSCloudWatchLogsRole`).
-2. **DMS Replication Subnet Group:** Using the environment's private subnets (spanning at least 2 AZs).
-3. **Security Group (or rules):** Allowing outbound connectivity from the DMS replication instance to the Oracle source (port `1521`) and Aurora PostgreSQL target (port `5432`), plus corresponding ingress on the Aurora security group if managed here.
-4. **DMS Replication Instance:** Sized appropriately for UAT (e.g., `dms.r6i.large` or matching repo standards), non-public (`publicly_accessible = false`), attached to the subnet group and security group.
-5. **Oracle Source Endpoint (`aws_dms_endpoint`):** Configured for `oracle`, referencing credentials securely (via Secrets Manager or sensitive variables matching repo standards).
-6. **Aurora PostgreSQL Target Endpoint (`aws_dms_endpoint`):** Configured for `aurora-postgresql`, dynamically looking up or referencing the existing writer endpoint for `mmh-zelle-uat-global-db`.
+### 0. Codebase Inspection (Mandatory First Step)
+Inspect `tf/uat/zelle` and neighboring Terraform directories before writing any code. Report:
+- File layout, Terraform/AWS provider versions, backend config, `locals`, naming prefixes, and tags
+- Existing Aurora/RDS definitions (confirm whether "new DB" means a new `aws_rds_cluster` + instance(s) or a logical database inside an existing cluster — do not assume)
+- How VPC, private subnets, security groups, KMS keys, and Secrets Manager secrets are managed
+- Whether `dms-vpc-role`, `dms-cloudwatch-logs-role`, and any DMS Secrets Manager role already exist in the repo or account
+
+### 1. Stack A — Permanent DB (`tf/uat/zelle`)
+Follow existing conventions in `tf/uat/zelle` strictly:
+- Add the new Aurora PostgreSQL DB resource(s) alongside existing Terraform files.
+- Do not modify or recreate any existing unrelated DB/cluster resources.
+- Store credentials via Secrets Manager (or repo-standard pattern) and manage the DB security group here (no inline DMS rules inside the DB SG).
+- Export outputs needed externally (cluster ID/ARN, writer endpoint, port `5432`, DB name, DB SG ID, full secret ARN if used).
+- Zero coupling or references to `tf/uat/zelle_dms`.
+
+### 2. Stack B — Independent DMS (`tf/uat/zelle_dms`)
+Use its own backend state key and zero module/resource coupling to `tf/uat/zelle`.
+
+**Read-only reference to Stack A's DB:**
+- Consume Stack A's DB via `data` source lookup (`aws_rds_cluster` or `aws_rds_global_cluster` — match whichever type is created), `terraform_remote_state`, or explicit variables (match repo pattern).
+
+**Resources inside `tf/uat/zelle_dms`:**
+1. **IAM Roles (only if absent in repo/account):** `dms-vpc-role` (`AmazonDMSVPCManagementRole`), `dms-cloudwatch-logs-role` (`AmazonDMSCloudWatchLogsRole`), and (if using Secrets Manager) a DMS secrets-access role scoped to the specific secret ARNs (and KMS key if customer-managed), trusting `dms.amazonaws.com` and `dms.<region>.amazonaws.com`. Flag clearly if creating account-level roles here.
+2. **DMS Replication Subnet Group (`aws_dms_replication_subnet_group`):** Private subnets across at least 2 AZs; add `depends_on` for `dms-vpc-role` policy attachment if created here.
+3. **Security Group & Rules:** DMS SG with egress to Oracle (`1521`) and Aurora PostgreSQL (`5432`). Add ingress to the DB SG via a standalone rule (`aws_vpc_security_group_ingress_rule` or `aws_security_group_rule`), not inline on the DB SG. Note Secrets Manager VPC endpoint (`443`) requirement if private subnets have no NAT path.
+4. **DMS Replication Instance (`aws_dms_replication_instance`):** `dms.r6i.large` (or repo standard), `publicly_accessible = false`, explicit `engine_version` and `allocated_storage` matching repo standards, with `depends_on` for IAM policy attachments if created here.
+5. **Oracle Source Endpoint (`aws_dms_endpoint`):** `engine_name = "oracle"`, `ssl_mode`, `database_name` (SID/service name), credentials via full `secrets_manager_arn` + `secrets_manager_access_role_arn` (or sensitive variables per repo standard).
+6. **Aurora PostgreSQL Target Endpoint (`aws_dms_endpoint`):** `engine_name = "aurora-postgresql"`, writer endpoint from Stack A (read-only), `ssl_mode`, `database_name`, credentials via full `secrets_manager_arn` + `secrets_manager_access_role_arn` (or sensitive variables per repo standard).
 7. **DMS Replication Task (`aws_dms_replication_task`):**
-   - `migration_type = "full-load-and-cdc"` and `start_replication_task = false`
-   - `table_mappings`: Include the target Oracle schema(s) and add transformation rules (`convert-lowercase`) for schema, table, and column names to match PostgreSQL casing.
-   - `replication_task_settings`: Set `TargetTablePrepMode = "DO_NOTHING"` (assuming schema is pre-created via AWS SCT), enable Limited LOB mode (`LimitedSizeLobMode = true`), enable row-level validation (`EnableValidation = true`), and enable CloudWatch logging (`EnableLogging = true`—do not hardcode `CloudWatchLogGroup` or `CloudWatchLogStream` attributes to avoid state drift).
+   - `migration_type = "full-load-and-cdc"`, `start_replication_task = false`
+   - `table_mappings` (`jsonencode`): `selection` rule(s) for target Oracle schema(s), then `convert-lowercase` transformation rules for `schema`, `table`, and `column`.
+   - `replication_task_settings` (`jsonencode`):
+     - `TargetMetadata`: `TargetTablePrepMode = "DO_NOTHING"`, `FullLobMode = false`, `LimitedSizeLobMode = true`, `LobMaxSize = var.lob_max_size_kb`
+     - `ValidationSettings`: `EnableValidation = true`, `ValidationPartialLobSize = var.lob_max_size_kb`
+     - `Logging`: `EnableLogging = true` (omit `CloudWatchLogGroup`, `CloudWatchLogStream`, and `EnableLogContext`)
 
-### 3. Constraints & Verification
-- Do not modify or recreate the existing `mmh-zelle-uat-global-db` Aurora cluster.
-- Run `terraform fmt -check` and `terraform validate` inside `tf/uat-use1/zelle_pipeline` after writing the files to verify syntax and consistency.
+### 3. Guardrails & Verification
+- Do not invent missing values (schema names, DB/SID names, full secret ARNs, KMS ARNs, `LobMaxSize`, `engine_version`, `ssl_mode`, backend keys, subnet/SG IDs). Use variables without fake defaults and list every unknown explicitly.
+- Never modify existing resources or run `terraform apply` without explicit approval.
+- Add a brief comment/note documenting how to decommission `tf/uat/zelle_dms` later without destroying infrastructure (removing the directory stops tracking in Git; also note idle DMS instance hourly billing if left running).
+- Run separately in **both** `tf/uat/zelle` and `tf/uat/zelle_dms`:
+  - `terraform fmt -check`
+  - `terraform init -backend=false` (if not initialized)
+  - `terraform validate`
+- Report exact command outputs, unknowns, and any repo gaps.
